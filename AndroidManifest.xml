@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- No Java code: hasCode="false" and the framework's own NativeActivity
+     loads lib/<abi>/libotp.so, named by android.app.lib_name.
+     build.sh adds minSdkVersion, targetSdkVersion and the version. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="dev.acuens.otp">
+
+    <!-- Only to scan QR codes, and asked for only then. There is no INTERNET
+         permission: nothing the app holds can leave the phone. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
+
+    <application
+        android:label="2FA"
+        android:icon="@drawable/ic_launcher"
+        android:theme="@style/AppTheme"
+        android:hasCode="false"
+        android:allowBackup="false"
+        android:extractNativeLibs="true">
+
+        <activity
+            android:name="android.app.NativeActivity"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:screenOrientation="portrait"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|locale|layoutDirection">
+            <meta-data android:name="android.app.lib_name" android:value="otp" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

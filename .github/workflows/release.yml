@@ -1,0 +1,228 @@
+name: Release
+
+# Runs only when started by hand. Pushing a tag starts nothing; a release is
+#   git tag v1.0.0 && git push origin v1.0.0
+#   gh workflow run release.yml --ref v1.0.0 -f dry_run=false
+# The default is a dry run: tests, then a signed and audited APK, but no
+# attestation and no release. A dry run may also start from a branch.
+#
+# Stages: version (checks the tag) > ci (all tests, read-only) > build (the
+# only job that sees the signing key; read-only) > publish (attestation and
+# release; never sees the key). Any failure stops the stages after it.
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Dry run (test, build, sign and audit, but publish nothing)
+        type: boolean
+        default: true
+
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  version:
+    name: Version from the tag
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      name: ${{ steps.version.outputs.name }}
+      code: ${{ steps.version.outputs.code }}
+    steps:
+      - id: version
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          # VERSION_CODE = MAJOR*10000 + MINOR*100 + PATCH: MINOR and PATCH below
+          # 100 keep it increasing, MAJOR below 100000 keeps it under Android's
+          # limit. No leading zeros, so each code has exactly one tag.
+          n='(0|[1-9][0-9]?)'
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            tag=$GITHUB_REF_NAME
+            if ! [[ $tag =~ ^v(0|[1-9][0-9]{0,4})\.$n\.$n$ ]]; then
+              echo "::error::tag '$tag' is not vMAJOR.MINOR.PATCH (MINOR, PATCH 0-99)"
+              exit 1
+            fi
+            name=${tag#v}
+            code=$((BASH_REMATCH[1] * 10000 + BASH_REMATCH[2] * 100 + BASH_REMATCH[3]))
+            [ "$code" -ge 1 ] || { echo "::error::v0.0.0 is not a version"; exit 1; }
+          elif [ "$DRY_RUN" = true ]; then
+            tag=dryrun-${GITHUB_SHA::7} name=0.0.0-dryrun code=1
+          else
+            echo "::error::a release must start from its tag: gh workflow run release.yml --ref vX.Y.Z -f dry_run=false"
+            exit 1
+          fi
+          { echo "tag=$tag"; echo "name=$name"; echo "code=$code"; } >> "$GITHUB_OUTPUT"
+          echo "$tag: VERSION_NAME=$name VERSION_CODE=$code dry_run=$DRY_RUN"
+
+  ci:
+    name: CI
+    needs: version
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    name: Build, sign and audit
+    needs: [version, ci]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    # Repository secrets work as they are. Moving them into this environment
+    # lets you add rules, such as a required reviewer (docs/RELEASING.md).
+    environment: release
+    permissions:
+      contents: read
+    env:
+      NDK_VERSION: 27.3.13750724
+      BUILD_TOOLS: 34.0.0
+      PLATFORM: android-34
+      TAG: ${{ needs.version.outputs.tag }}
+      DRY_RUN: ${{ inputs.dry_run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Android SDK
+        run: |
+          need=()
+          [ -d "$ANDROID_HOME/ndk/$NDK_VERSION" ] || need+=("ndk;$NDK_VERSION")
+          [ -d "$ANDROID_HOME/build-tools/$BUILD_TOOLS" ] || need+=("build-tools;$BUILD_TOOLS")
+          [ -d "$ANDROID_HOME/platforms/$PLATFORM" ] || need+=("platforms;$PLATFORM")
+          if [ ${#need[@]} -gt 0 ]; then
+            echo "installing ${need[*]}"
+            (yes || true) | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "${need[@]}" >/dev/null
+          fi
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+
+      - name: Restore the release key into the runner's temp folder
+        env:
+          RELEASE_KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_B64 }}
+          EXPECT_CERT_SHA256: ${{ vars.RELEASE_CERT_SHA256 }}
+        run: |
+          [ -n "$RELEASE_KEYSTORE_B64" ] || { echo "::error::secret RELEASE_KEYSTORE_B64 is not set"; exit 1; }
+          if [ -z "$EXPECT_CERT_SHA256" ] && [ "$DRY_RUN" != true ]; then
+            echo "::error::variable RELEASE_CERT_SHA256 is not set: a release must check its signing certificate"
+            exit 1
+          fi
+          umask 077
+          printf '%s' "$RELEASE_KEYSTORE_B64" | tr -d '\r\n ' | base64 -d > "$RUNNER_TEMP/release.keystore"
+          chmod 600 "$RUNNER_TEMP/release.keystore"
+
+      # RELEASE_MODE=1: build.sh refuses a missing key, empty settings or the
+      # debug alias and password, and never creates a key. It passes the
+      # passwords to apksigner through the environment, not the command line.
+      - name: Build, sign and audit
+        env:
+          RELEASE_MODE: 1
+          KEYSTORE: ${{ runner.temp }}/release.keystore
+          KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          KEYSTORE_PASS: ${{ secrets.RELEASE_KEYSTORE_PASS }}
+          KEY_PASS: ${{ secrets.RELEASE_KEY_PASS }}
+          EXPECT_CERT_SHA256: ${{ vars.RELEASE_CERT_SHA256 }}
+          VERSION_NAME: ${{ needs.version.outputs.name }}
+          VERSION_CODE: ${{ needs.version.outputs.code }}
+          OUT_APK: build/otp-${{ needs.version.outputs.tag }}.apk
+        run: ./build.sh
+
+      - name: Destroy the release key
+        if: always()
+        run: |
+          key="$RUNNER_TEMP/release.keystore"
+          if [ -e "$key" ]; then shred -u "$key" || rm -f "$key"; fi
+          [ ! -e "$key" ]
+
+      - name: Checksums, certificate and release notes
+        env:
+          REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          cd build
+          apk=otp-$TAG.apk
+          sha256sum "$apk" > SHA256SUMS.txt
+          sha=$(cut -d' ' -f1 SHA256SUMS.txt)
+          size=$(wc -c < "$apk")
+          kb=$(awk -v s="$size" 'BEGIN { printf "%.1f", s / 1024 }')
+          java_bin=${JAVA_HOME:+$JAVA_HOME/bin/}java
+          cert=$("$java_bin" -jar "$ANDROID_HOME/build-tools/$BUILD_TOOLS/lib/apksigner.jar" \
+            verify --print-certs "$apk" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
+          [ -n "$cert" ] || { echo "::error::no signing certificate in $apk"; exit 1; }
+          cat > release-notes.md <<EOF
+          | | |
+          | --- | --- |
+          | File | \`$apk\` |
+          | Size | $size bytes ($kb KB) |
+          | File SHA-256 | \`$sha\` |
+          | Signing certificate SHA-256 | \`$cert\` |
+
+          Built by GitHub Actions from the public source at this tag ([workflow run]($RUN_URL)),
+          with a build provenance attestation from GitHub.
+
+          ### Verify before installing
+
+          \`\`\`sh
+          sha256sum -c SHA256SUMS.txt
+          gh attestation verify $apk --repo $REPO
+          apksigner verify --print-certs $apk   # certificate SHA-256 must be the one above
+          \`\`\`
+
+          Every release is signed with the same key. If the certificate SHA-256
+          ever differs from earlier releases, do not install the APK.
+
+          ### What is inside
+
+          - 0 lines of Java or Kotlin (no \`classes.dex\`), no Gradle
+          - 0 third-party libraries: \`libotp.so\` links only Android system libraries
+          - 0 network access: the only permission is CAMERA, to scan QR codes
+          - Android 7.0+; arm64-v8a, armeabi-v7a and x86_64
+          EOF
+          cat release-notes.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Hand the files to the publish job
+        if: ${{ !inputs.dry_run }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: |
+            build/otp-${{ needs.version.outputs.tag }}.apk
+            build/SHA256SUMS.txt
+            build/release-notes.md
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    name: Attest and publish
+    needs: [version, build]
+    if: ${{ !inputs.dry_run }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write # create the release
+      id-token: write # sign the attestation with this run's identity
+      attestations: write # store the attestation
+    env:
+      TAG: ${{ needs.version.outputs.tag }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: dist
+
+      - name: Check the files
+        run: cd dist && sha256sum -c SHA256SUMS.txt
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/otp-${{ needs.version.outputs.tag }}.apk
+
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create "$TAG" --verify-tag --title "otp $TAG" \
+            --notes-file dist/release-notes.md "dist/otp-$TAG.apk" dist/SHA256SUMS.txt

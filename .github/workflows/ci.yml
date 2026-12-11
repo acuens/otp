@@ -1,0 +1,61 @@
+name: CI
+
+# Runs only when started by hand (Actions > CI > Run workflow, or
+# `gh workflow run ci.yml --ref main`) and as the first stage of release.yml.
+# Pushes, pull requests and tags start nothing, so no run uses minutes unasked.
+on:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Tests, QR cross-check, test APK audit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      # All three are preinstalled on ubuntu-24.04 and installed only if missing.
+      NDK_VERSION: 27.3.13750724
+      BUILD_TOOLS: 34.0.0
+      PLATFORM: android-34
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Host tests (RFC 4226, 6238, 2202, 4231, FIPS 180, 200 simulated camera images)
+        run: ./build.sh test
+
+      - name: Cross-check the QR decoder against segno (156 symbols)
+        run: |
+          python3 -m pip install --quiet --disable-pip-version-check --require-hashes --no-deps \
+            --only-binary :all: --target "$RUNNER_TEMP/segno" -r test/requirements.txt
+          python3 -I test/segno_grids.py "$RUNNER_TEMP/segno" build/grids
+          n=$(find build/grids -name 'grid_*.txt' | wc -l)
+          [ "$n" -eq 156 ] || { echo "::error::expected 156 grids, got $n"; exit 1; }
+          ./build.sh test build/grids/grid_*.txt
+
+      - name: Android SDK
+        run: |
+          need=()
+          [ -d "$ANDROID_HOME/ndk/$NDK_VERSION" ] || need+=("ndk;$NDK_VERSION")
+          [ -d "$ANDROID_HOME/build-tools/$BUILD_TOOLS" ] || need+=("build-tools;$BUILD_TOOLS")
+          [ -d "$ANDROID_HOME/platforms/$PLATFORM" ] || need+=("platforms;$PLATFORM")
+          if [ ${#need[@]} -gt 0 ]; then
+            echo "installing ${need[*]}"
+            (yes || true) | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "${need[@]}" >/dev/null
+          fi
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+
+      # build.sh creates a key in the runner's temp folder, used once and lost
+      # with the runner. The release key is never available to this workflow.
+      - name: Build and audit a test APK (throwaway key)
+        env:
+          KEYSTORE: ${{ runner.temp }}/throwaway.keystore
+        run: ./build.sh
