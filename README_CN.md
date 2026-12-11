@@ -18,7 +18,7 @@
   <img src="docs/screenshots/zh-list.png" alt="账户列表界面（6 位与 8 位 TOTP 验证码）" width="260">&nbsp;&nbsp;
   <img src="docs/screenshots/zh-add.png" alt="添加账户界面与内置 Base32 键盘" width="260">
 </p>
-<p align="center"><sub>v1.0.0，演示账户。文字使用手机的系统字体，不同手机上字形不同。</sub></p>
+<p align="center"><sub>官方 <code>otp-v1.0.0.apk</code>，演示账户。应用在手机上禁止截屏，这些图是在电脑上从模拟器的显示画面采集的。文字使用手机的系统字体，不同手机上字形不同。</sub></p>
 
 ## 下载与校验
 
