@@ -14,6 +14,12 @@
 
 以上每一项都由 `./build.sh audit` 在每次构建时自动检查，不通过的 APK 不会被发布流程发布。
 
+<p align="center">
+  <img src="docs/screenshots/zh-list.png" alt="账户列表界面（6 位与 8 位 TOTP 验证码）" width="260">&nbsp;&nbsp;
+  <img src="docs/screenshots/zh-add.png" alt="添加账户界面与内置 Base32 键盘" width="260">
+</p>
+<p align="center"><sub>v1.0.0，演示账户。文字使用手机的系统字体，不同手机上字形不同。</sub></p>
+
 ## 下载与校验
 
 正式版由 GitHub Actions 从版本 tag 对应的公开源码编译，在同一次运行中签名，连同 `SHA256SUMS.txt` 发布在 [Releases](https://github.com/acuens/otp/releases) 页面。安装前建议校验：

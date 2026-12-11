@@ -17,6 +17,12 @@ Chinese.
 Every one of these is checked by `./build.sh audit` on each build, and the
 release workflow will not publish an APK that fails it.
 
+<p align="center">
+  <img src="docs/screenshots/en-list.png" alt="Account list showing 6- and 8-digit TOTP codes" width="260">&nbsp;&nbsp;
+  <img src="docs/screenshots/en-add.png" alt="Add account screen with built-in Base32 keypad" width="260">
+</p>
+<p align="center"><sub>v1.0.0 with demo accounts. Text is drawn in the phone's system font, which varies between phones.</sub></p>
+
 ## Download and verify
 
 Releases are built by GitHub Actions from the public source at a version tag,
